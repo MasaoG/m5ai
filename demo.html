@@ -85,6 +85,9 @@
   label{display:block;font-size:14.5px;color:var(--sub);margin:9px 0 4px}
   .k{color:var(--accent);font-weight:700}
   input[type=range]{width:100%;height:26px}
+  select{font:inherit;font-size:15px;padding:5px 8px;border-radius:7px;
+         border:1px solid var(--line);background:var(--card);color:var(--ink);
+         max-width:16em}
 
   /* --- 幅が足りないときは、もとの1列に戻す ------------------------------ */
   @media (max-width:1180px){
@@ -158,6 +161,14 @@
       <p class="muted" id="micHint" style="margin:7px 0 0">
         音声認識も<b>端末の中</b>で動きます。初回だけ日本語の言語パックを用意します。
       </p>
+      <div style="display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:15px">
+          <input type="checkbox" id="chkTts" checked> 🔊 声で返す
+        </label>
+        <select id="selVoice" title="読み上げる声"></select>
+        <button id="btnTest">試聴</button>
+        <span id="tagTts" class="tag">合成：未確認</span>
+      </div>
       <div class="pills">
         <button class="preset" data-t="右を見て">右を見て</button>
         <button class="preset" data-t="左のほう">左のほう</button>
@@ -281,10 +292,24 @@ const DEFAULT_SYS = `あなたは机の上の「指差しロボット」です�
 2つのサーボで向きを決めます。
 
   pan  : 0 = 左いっぱい / 90 = 正面 / 180 = 右いっぱい
-  tilt : 0 = 下を向く  / 90 = 水平 / 180 = 上を向く
+  tilt : 0 = 足もと    / 90 = 水平 / 180 = 真上
 
 人の言葉から、どちらを向くか決めてください。
-迷ったら 90 に近い値にしてください。
+
+■ 言葉と角度の目安（迷ったら、この表のどれかを選ぶ）
+  pan    左いっぱい 10 ／ 左 40 ／ やや左 65 ／ 正面 90 ／ やや右 115 ／ 右 140 ／ 右いっぱい 170
+  tilt   足もと 15 ／ 下 45 ／ やや下 70 ／ 水平 90 ／ やや上 115 ／ 上 140 ／ 真上 170
+
+■ 必ず守ること
+  ・pan と tilt を両方とも 80〜100 にしてよいのは、「正面」「まっすぐ」「戻って」と
+    はっきり言われたときだけです。それ以外では、必ずどちらかを大きく振ってください。
+  ・いまの向きが渡されたときは、pan か tilt の少なくとも一方を、そこから 25 度以上
+    変えてください。動かないと、壊れているように見えます。
+  ・答えが一つに決まらない問い（「北極星はどこ？」など）でも、ロボットとして
+    「こうだと思う」向きを必ず選んでください。外れていてかまいません。
+    迷ったことを msg で言うのは自由ですが、向きは決めてください。
+  ・pan だけでなく tilt も言葉に合わせて動かしてください。
+    毎回 tilt が 90 のままだと、首を振っているだけに見えます。
 
 msg は、その向きにした理由を14文字以内の日本語で短く。
 説明や数値は入れず、話しかけるように書いてください。`;
@@ -295,7 +320,10 @@ const S = {
   schema:null, sys:'', drag:null, drop:0,
 
   // 音声入力。local は 端末内で認識できるか（null = まだ確かめていない）
-  sr:{ rec:null, listening:false, local:null, final:'' }
+  sr:{ rec:null, listening:false, local:null, final:'' },
+
+  // 音声出力。local は 端末内の声かどうか
+  tts:{ voice:null, local:null }
 };
 
 const $ = (id) => document.getElementById(id);
@@ -461,8 +489,8 @@ async function initAI(){
     S.sys = $('taSys').value;
     S.ai = await LanguageModel.create({
       initialPrompts: [{ role:'system', content:S.sys }],
-      temperature: 0.2,
-      topK: 3,
+      temperature: 0.7,   // 0.2 だと最も確率の高い答え（＝正面）に張り付きます
+      topK: 8,
       monitor(m){
         m.addEventListener('downloadprogress', e => {
           const p = Math.round(e.loaded * 100);
@@ -494,6 +522,135 @@ function readSchema(){
   }catch(e){
     $('schErr').textContent = 'スキーマが JSON として読めません: ' + e.message;
     return false;
+  }
+}
+
+/* ===== 音声出力（Speech Synthesis API） ================================
+
+   AI が返した msg を、そのまま読み上げます。
+
+   ★ ここでも「端末の中か、ネット経由か」が問題になります ★
+
+   ブラウザーが使える声には2種類あります。
+
+     localService = true  … OS が持っている声。端末の中で合成する。
+                            Windows なら Haruka や Nanami、macOS なら Kyoko など。
+     localService = false … ネット経由の声。Google の声など。きれいだが、
+                            通信できないと鳴らない。
+
+   機内モードで読み上げまで動いてほしいので、端末内の声を優先して選びます。
+   音声認識の processLocally と、まったく同じ考え方です。
+   ====================================================================== */
+
+const TTS = self.speechSynthesis;
+
+function ttsTag(text, cls){
+  $('tagTts').textContent = '合成：' + text;
+  $('tagTts').className = 'tag ' + (cls || '');
+}
+
+const VOICE_KEY = 'shirube-voice';      // 選んだ声を次回も使えるよう覚えておきます
+
+function jaVoices(){
+  if(!TTS) return [];
+  // 端末内の声を先に、ネット経由の声を後ろに並べます。
+  return TTS.getVoices()
+    .filter(v => (v.lang || '').toLowerCase().startsWith('ja'))
+    .sort((a, b) => (b.localService === true) - (a.localService === true));
+}
+
+function pickVoice(){
+  const ja = jaVoices();
+  if(!ja.length) return null;
+
+  // 前回選んだ声が今もあれば、それを使います。
+  let saved = null;
+  try{ saved = localStorage.getItem(VOICE_KEY); }catch(e){}
+  if(saved){
+    const hit = ja.find(v => v.name === saved);
+    if(hit) return hit;
+  }
+  // なければ、端末内の声の先頭。
+  return ja.find(v => v.localService) ?? ja[0];
+}
+
+/* 声の一覧をプルダウンに流し込む */
+function fillVoiceList(selected){
+  const sel = $('selVoice');
+  sel.innerHTML = '';
+  const ja = jaVoices();
+  if(!ja.length){ sel.disabled = true; return; }
+  sel.disabled = false;
+  for(const v of ja){
+    const o = document.createElement('option');
+    o.value = v.name;
+    // 端末内かどうかが一目で分かるようにします
+    o.textContent = (v.localService ? '◉ ' : '○ ') + v.name.replace(' - Japanese (Japan)', '');
+    if(selected && v.name === selected.name) o.selected = true;
+    sel.appendChild(o);
+  }
+}
+
+function refreshVoice(){
+  if(!TTS){
+    ttsTag('非対応', 'ng');
+    $('chkTts').checked = false;
+    $('chkTts').disabled = true;
+    return;
+  }
+  const v = pickVoice();
+  S.tts.voice = v;
+  fillVoiceList(v);
+
+  if(!v){
+    // getVoices() は最初 [] を返すことがあります。voiceschanged で呼び直されます。
+    if(TTS.getVoices().length === 0){
+      ttsTag('声をさがしています…', 'work');
+    }else{
+      // 一覧は揃ったのに日本語がない。lang だけ指定して既定の声に任せます。
+      ttsTag('日本語の声なし／既定の声で読み上げ', 'ng');
+      log('er','日本語の声が見つかりません。OS の音声パックを確認してください');
+    }
+    return;
+  }
+
+  S.tts.local = !!v.localService;
+  ttsTag((v.localService ? '端末内の声' : 'ネット経由の声') + '／' + v.name,
+         v.localService ? 'ok' : '');
+
+  if(!v.localService){
+    log('er','端末内の日本語の声が見つかりませんでした。ネット経由の声を使います');
+    log('er','このままだと ④ の機内モードで読み上げだけ止まります');
+  }
+}
+
+function say(text){
+  if(!TTS || !$('chkTts').checked || !text) return;
+  try{
+    // 前の発話が残っていると順番待ちになり、何秒も遅れて鳴ります。
+    // デモでは必ず最新のひとことだけを鳴らしたいので、毎回打ち切ります。
+    TTS.cancel();
+
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang   = 'ja-JP';
+    if(S.tts.voice) u.voice = S.tts.voice;
+    u.rate   = 1.05;             // 少し速めのほうが、ロボットらしく聞こえます
+    u.pitch  = 1.0;
+    u.volume = 1.0;
+
+    u.onerror = (ev) => {
+      // cancel() で自分が打ち切った分は無視します。
+      if(ev.error === 'canceled' || ev.error === 'interrupted') return;
+      if(ev.error === 'network'){
+        log('er','読み上げに失敗: ネット経由の声なので、通信が切れていると鳴りません');
+      }else{
+        log('er','読み上げに失敗: ' + ev.error);
+      }
+    };
+
+    TTS.speak(u);
+  }catch(e){
+    log('er','読み上げに失敗: ' + e.message);
   }
 }
 
@@ -668,7 +825,16 @@ async function go(){
     // Gemini Nano は文脈が短く、同じセッションに投げ続けると溢れます。
     session = await S.ai.clone();
 
-    const raw = await session.prompt(text, { responseConstraint: S.schema });
+    // ★ いまの向きを添えて渡します ★
+    // これがないと「動かない答え」を止められません。
+    // システムプロンプト側で「どちらかを25度以上変える」と縛ってあります。
+    const nowPan  = Number($('vPan').textContent);
+    const nowTilt = Number($('vTilt').textContent);
+    const ask = Number.isFinite(nowPan) && Number.isFinite(nowTilt)
+      ? `いまの向き: pan=${nowPan} tilt=${nowTilt}\n指示: ${text}`
+      : text;
+
+    const raw = await session.prompt(ask, { responseConstraint: S.schema });
     const ms = Math.round(performance.now() - t0);
     $('tagLat').textContent = ms + ' ms';
     $('tagLat').className = 'tag';
@@ -684,6 +850,7 @@ async function go(){
 
     $('aiJson').textContent = JSON.stringify(r, null, 2);
     $('aiMsg').textContent = r.msg ? '「' + r.msg + '」' : '';
+    say(r.msg);                       // ★ ここで読み上げます ★
     log('ai','AI: ' + JSON.stringify(r));
 
     if(S.connected){
@@ -725,6 +892,28 @@ window.addEventListener('DOMContentLoaded', () => {
   $('btnAI').onclick   = initAI;
   $('btnGo').onclick   = go;
   $('btnMic').onclick  = toggleMic;
+
+  refreshVoice();
+  // getVoices() は最初 [] を返すことがあります。声の一覧が揃ったら選び直します。
+  if(TTS) TTS.addEventListener('voiceschanged', refreshVoice);
+
+  $('selVoice').onchange = () => {
+    const v = jaVoices().find(x => x.name === $('selVoice').value);
+    if(!v) return;
+    S.tts.voice = v;
+    S.tts.local = !!v.localService;
+    try{ localStorage.setItem(VOICE_KEY, v.name); }catch(e){}
+    ttsTag((v.localService ? '端末内の声' : 'ネット経由の声') + '／' + v.name,
+           v.localService ? 'ok' : '');
+    say('右のほうを見ます');          // 選んだらすぐ聞こえるように
+  };
+
+  $('btnTest').onclick = () => {
+    const was = $('chkTts').checked;
+    $('chkTts').checked = true;       // 「声で返す」が切ってあっても試聴はできます
+    say('右のほうを見ます');
+    $('chkTts').checked = was;
+  };
   $('btnReload').onclick = initAI;
 
   $('txt').addEventListener('keydown', e => {
