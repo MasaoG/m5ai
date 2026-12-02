@@ -121,7 +121,7 @@
 <main>
 
 <div class="note">
-  <b>デモの順番：</b> ① ボードに接続 → ② AI を準備 → ③ 話しかける → <b>④ 機内モードにして、もう一度話しかける</b>
+  <b>デモの順番：</b> ① ボードに接続 → ② AI を準備 → ③ 話しかける（文字でも、声でも）→ <b>④ 機内モードにして、もう一度話しかける</b>
 </div>
 
 <div class="row">
@@ -149,10 +149,15 @@
     <div class="card">
       <h2>3. 話しかける</h2>
       <input type="text" id="txt" placeholder="例： 右のほうを見て" autocomplete="off">
-      <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
+      <div style="display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">
         <button id="btnGo" class="main" disabled>指差す</button>
+        <button id="btnMic">🎤 声で言う</button>
         <span id="tagLat" class="tag"></span>
+        <span id="tagMic" class="tag">音声：未確認</span>
       </div>
+      <p class="muted" id="micHint" style="margin:7px 0 0">
+        音声認識も<b>端末の中</b>で動きます。初回だけ日本語の言語パックを用意します。
+      </p>
       <div class="pills">
         <button class="preset" data-t="右を見て">右を見て</button>
         <button class="preset" data-t="左のほう">左のほう</button>
@@ -287,7 +292,10 @@ msg は、その向きにした理由を14文字以内の日本語で短く。
 const S = {
   port:null, reader:null, writer:null, buf:'',
   connected:false, ai:null, aiReady:false, busy:false,
-  schema:null, sys:'', drag:null, drop:0
+  schema:null, sys:'', drag:null, drop:0,
+
+  // 音声入力。local は 端末内で認識できるか（null = まだ確かめていない）
+  sr:{ rec:null, listening:false, local:null, final:'' }
 };
 
 const $ = (id) => document.getElementById(id);
@@ -489,6 +497,158 @@ function readSchema(){
   }
 }
 
+/* ===== 音声入力（Speech Recognition API） ==============================
+
+   ★ この機能の肝は processLocally です ★
+
+   既定では、音声は Google のサーバーに送られて文字になります。
+   それだと「推論は端末の中だけ」という、このデモの主張が崩れます。
+   機内モードにした瞬間に、声だけ使えなくなるからです。
+
+   processLocally = true にすると、音声認識も端末の中で完結します。
+   そのかわり、言語ごとの「言語パック」を先に端末へ入れておく必要があります。
+
+   Chrome 139 以降で使えます（接頭辞なしの SpeechRecognition）。
+   ====================================================================== */
+
+const SR = self.SpeechRecognition ?? self.webkitSpeechRecognition;
+
+// quality は用途の複雑さ。今回は短い指示なので 'command' で十分です。
+const SR_OPTS = { langs: ['ja-JP'], processLocally: true, quality: 'command' };
+
+function micTag(text, cls){
+  $('tagMic').textContent = '音声：' + text;
+  $('tagMic').className = 'tag ' + (cls || '');
+}
+
+/* 端末内認識が使えるかを確かめ、必要なら言語パックを入れる */
+async function ensureLocalSpeech(){
+  if(!SR) return 'none';
+  if(typeof SR.available !== 'function') return 'legacy';   // 古い実装（端末内に非対応）
+
+  let st = await SR.available(SR_OPTS);
+
+  // ★ ここが分かりにくいところ ★
+  // 言語パックが入っていても、サイトが一度 install() を呼ぶまでは
+  // 'downloadable' と答える仕様になっています（入っているかどうかを
+  // サイトに教えると、それ自体が利用者の識別材料になるため）。
+  // なので downloadable が返っても、あきらめずに install() を呼びます。
+  // すでに入っていれば、再ダウンロードは起きずすぐ終わります。
+  if(st === 'downloadable' || st === 'downloading'){
+    micTag('言語パックを準備中…', 'work');
+    log('rx','日本語の言語パックを用意しています（初回のみ・数十秒かかることがあります）');
+    const ok = await SR.install(SR_OPTS);
+    st = ok ? await SR.available(SR_OPTS) : 'unavailable';
+  }
+  return st;                       // 'available' | 'unavailable' | ...
+}
+
+function buildRec(local){
+  const rec = new SR();
+  rec.lang           = 'ja-JP';
+  rec.interimResults = true;       // 言い終わる前の途中経過も受け取る
+  rec.continuous     = false;      // ひと息ぶんで区切る（コマンド用途）
+  rec.maxAlternatives = 1;
+  if(local && 'processLocally' in rec) rec.processLocally = true;
+
+  rec.onstart = () => {
+    S.sr.listening = true;
+    S.sr.final = '';
+    $('btnMic').textContent = '● 聞いています（押すと停止）';
+    micTag(local ? '聞いています（端末内）' : '聞いています（サーバー）', 'work');
+  };
+
+  rec.onresult = (ev) => {
+    // ev.results は、このセッションで届いた区切りの一覧です。
+    // 確定した分と、まだ確定していない分を分けて組み立てます。
+    let fin = '', interim = '';
+    for(let i = 0; i < ev.results.length; i++){
+      const r = ev.results[i];
+      if(r.isFinal) fin += r[0].transcript;
+      else          interim += r[0].transcript;
+    }
+    $('txt').value = (fin + interim).trim();
+    if(fin) S.sr.final = fin.trim();
+  };
+
+  rec.onerror = (ev) => {
+    const MSG = {
+      'not-allowed'           : 'マイクの使用が許可されていません。アドレスバーの🎤から許可してください',
+      'service-not-allowed'   : '端末内の音声認識が使えません。言語パックを確認してください',
+      'no-speech'             : '声が聞き取れませんでした。もう一度どうぞ',
+      'audio-capture'         : 'マイクが見つかりません',
+      'network'               : 'サーバー認識に必要なネットにつながっていません',
+      'language-not-supported': '日本語の端末内認識が、この環境では使えません',
+      'aborted'               : ''
+    };
+    const m = MSG[ev.error] ?? ('音声認識に失敗: ' + ev.error);
+    if(m) log('er', m);
+    micTag(ev.error === 'no-speech' ? '声が届きませんでした' : '失敗', 'ng');
+  };
+
+  rec.onend = () => {
+    S.sr.listening = false;
+    $('btnMic').textContent = '🎤 声で言う';
+
+    // 言い終わっていれば、そのまま推論に流します。
+    if(S.sr.final){
+      if(S.aiReady){
+        log('tx','聞き取り: 「' + S.sr.final + '」');
+        micTag(S.sr.local ? '端末内で認識' : 'サーバーで認識', S.sr.local ? 'ok' : '');
+        go();
+      }else{
+        log('er','先に「AI を準備」を押してください（聞き取りは入力欄に入れてあります）');
+        micTag('AI が未準備', 'work');
+      }
+    }
+  };
+
+  return rec;
+}
+
+async function toggleMic(){
+  if(!SR){
+    log('er','この環境では音声認識が使えません。Chrome 139 以降でお試しください');
+    micTag('非対応', 'ng');
+    return;
+  }
+  if(S.sr.listening){ try{ S.sr.rec.stop(); }catch(e){} return; }
+
+  // 初回だけ、端末内で認識できるかを確かめます。
+  if(S.sr.local === null){
+    $('btnMic').disabled = true;
+    try{
+      const st = await ensureLocalSpeech();
+      if(st === 'available'){
+        S.sr.local = true;
+        micTag('端末内で認識できます', 'ok');
+        log('rx','音声認識も端末の中で動きます。機内モードのままでも声で指示できます');
+      }else{
+        // 端末内がだめなら、サーバー認識に落とします。
+        // ただし黙って落とさないこと。④の機内モードで声が使えなくなる理由が、
+        // そのまま「端末内で処理することの意味」の説明になります。
+        S.sr.local = false;
+        micTag('サーバーで認識', '');
+        log('er','日本語の端末内認識が使えないので、サーバー認識に切り替えました（理由: ' + st + '）');
+        log('er','このままだと ④ の機内モードで声が使えなくなります。それ自体が、端末内で処理することの意味です');
+      }
+    }catch(e){
+      S.sr.local = false;
+      log('er','音声認識の準備に失敗: ' + e.message);
+    }finally{
+      $('btnMic').disabled = false;
+    }
+  }
+
+  S.sr.rec = buildRec(S.sr.local);
+  try{
+    $('txt').value = '';
+    S.sr.rec.start();
+  }catch(e){
+    log('er','聞き取りを開始できません: ' + e.message);
+  }
+}
+
 async function go(){
   const text = $('txt').value.trim();
   if(!text){ $('txt').focus(); return; }
@@ -564,6 +724,7 @@ window.addEventListener('DOMContentLoaded', () => {
   $('btnDisc').onclick = disconnect;
   $('btnAI').onclick   = initAI;
   $('btnGo').onclick   = go;
+  $('btnMic').onclick  = toggleMic;
   $('btnReload').onclick = initAI;
 
   $('txt').addEventListener('keydown', e => {
