@@ -536,7 +536,8 @@ rgb25 = None
 def setup():
     global page0, rgb25
     M5.begin()
-    Widgets.setRotation(1)
+    if M5.Lcd.width() &lt; M5.Lcd.height():   # ← 下の注意を読んでください
+        M5.Lcd.setRotation(1)
     m5ui.init()
     page0 = m5ui.M5Page(bg_c=0xffffff)
     rgb25 = RGB(io=25, n=10, type=&quot;SK6812&quot;)
@@ -565,6 +566,15 @@ if __name__ == '__main__':
 <p><strong>✅ 確認</strong>
 - [ ] 側面の LED が 0.5 秒ごとに緑と消灯で切り替わる
 - [ ] 本体が熱くならない</p>
+<blockquote>
+<h3>⚠ 画面が 90度 傾いて見えるときは</h3>
+<p>ブロックエディタが自動で入れる <code>Widgets.setRotation(1)</code> の 1行が原因です。<strong>ファームウェア v1.27.0 以降では、<code>M5.begin()</code> の時点ですでに横向き（320 × 240）になっています。</strong> そこへ <code>setRotation(1)</code> を足すと、横向きのものをもう一度回して<strong>縦向き</strong>にしてしまいます。</p>
+<p>上のコードのように、<strong>横より縦が長いときだけ回す</strong>と、どちらのファームウェアでも横向きになります。</p>
+<p><code>python
+if M5.Lcd.width() &lt; M5.Lcd.height():
+    M5.Lcd.setRotation(1)</code></p>
+<p><strong><code>board/</code> のサンプルコードは、すべてこの形に直してあります。</strong> 自分でブロックから生成したコードを使うときだけ気をつけてください。</p>
+</blockquote>
 <h2 id="押さえておくこと">押さえておくこと</h2>
 <h3><code>setup()</code> と <code>loop()</code> に分かれている</h3>
 <div class="tw"><table>
