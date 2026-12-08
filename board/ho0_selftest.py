@@ -353,7 +353,27 @@ def setup():
     global page0, lblNo, lblTitle, lblResult, lblHint, rgb25, i2c, servo
 
     M5.begin()
-    Widgets.setRotation(1)
+
+    # ★ 画面の向き ★
+    #
+    #   ファームのバージョンによって、setRotation() の番号の意味が変わります。
+    #
+    #     v1.27.0（2026-11-18 以降）… M5.begin() の時点ですでに横向き。
+    #                                 ここで setRotation(1) を呼ぶと、
+    #                                 わざわざ縦（240x320）に回してしまう。
+    #     それ以前のファーム        … setRotation(1) で横向きになる。
+    #
+    #   そこで番号を決め打ちせず、「横向きでなかったときだけ直す」ようにします。
+    #   これならどのファームでも横向きになります。
+    #
+    #   m5ui.init() の前にやること。LVGL はこの寸法で初期化されます。
+    #
+    #   確認のしかた:
+    #     print(M5.Lcd.width(), M5.Lcd.height())   # 320 240 なら正しい
+    #
+    if M5.Lcd.width() < M5.Lcd.height():
+        M5.Lcd.setRotation(1)
+
     m5ui.init()
 
     page0 = m5ui.M5Page(bg_c=0x000000)

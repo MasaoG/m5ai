@@ -1,11 +1,11 @@
-# HO-1  Lチカ（ベース側面の LED バー）
+# HO-1  Lチカ（本体側面の LED バー）
 #
-# Core2 for AWS のベース（M5GO-Bottom For AWS）には、
-# 側面に 10 個のフルカラー LED（SK6812）が入っています。
+# Core2 for AWS は、本体の左右の側面にフルカラー LED（SK6812）が
+# 5 個ずつ、合計 10 個入っています。
 # すりガラス状の導光材と組み合わさっていて、柔らかく光ります。
 #
 #   データ線: G25
-#   個数:     10 個
+#   個数:     10 個（左 5 ＋ 右 5 の数珠つなぎ）
 #
 # G25 はサーボで使う PORT.B（G26）ともセンサーの PORT.A（G32/G33）とも
 # ぶつかりません。そのまま使えます。
@@ -40,7 +40,27 @@ def setup():
     global page0, rgb25
 
     M5.begin()
-    Widgets.setRotation(1)
+
+    # ★ 画面の向き ★
+    #
+    #   ファームのバージョンによって、setRotation() の番号の意味が変わります。
+    #
+    #     v1.27.0（2026-11-18 以降）… M5.begin() の時点ですでに横向き。
+    #                                 ここで setRotation(1) を呼ぶと、
+    #                                 わざわざ縦（240x320）に回してしまう。
+    #     それ以前のファーム        … setRotation(1) で横向きになる。
+    #
+    #   そこで番号を決め打ちせず、「横向きでなかったときだけ直す」ようにします。
+    #   これならどのファームでも横向きになります。
+    #
+    #   m5ui.init() の前にやること。LVGL はこの寸法で初期化されます。
+    #
+    #   確認のしかた:
+    #     print(M5.Lcd.width(), M5.Lcd.height())   # 320 240 なら正しい
+    #
+    if M5.Lcd.width() < M5.Lcd.height():
+        M5.Lcd.setRotation(1)
+
     m5ui.init()
     page0 = m5ui.M5Page(bg_c=0xffffff)
 
