@@ -168,6 +168,10 @@
         <select id="selVoice" title="読み上げる声"></select>
         <button id="btnTest">試聴</button>
         <span id="tagTts" class="tag">合成：未確認</span>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:14px"
+               title="音声認識のイベントをログに出します（不具合の切り分け用）">
+          <input type="checkbox" id="chkVerbose"> 音声ログ
+        </label>
       </div>
       <div class="pills">
         <button class="preset" data-t="右を見て">右を見て</button>
@@ -320,7 +324,7 @@ const S = {
   schema:null, sys:'', drag:null, drop:0,
 
   // 音声入力。local は 端末内で認識できるか（null = まだ確かめていない）
-  sr:{ rec:null, listening:false, local:null, final:'' },
+  sr:{ rec:null, listening:false, local:null, final:'', wd:null, verbose:false },
 
   // 音声出力。local は 端末内の声かどうか
   tts:{ voice:null, local:null }
@@ -700,6 +704,26 @@ async function ensureLocalSpeech(){
   return st;                       // 'available' | 'unavailable' | ...
 }
 
+/* 聞き取りをやめたときの後始末。end が来ても、来なくても、ここに集約します。 */
+function resetMic(){
+  clearTimeout(S.sr.wd);
+  S.sr.wd = null;
+  S.sr.listening = false;
+  $('btnMic').textContent = '🎤 声で言う';
+  $('btnMic').disabled = false;
+}
+
+/* 止める。stop() が効かないことがあるので、強制時は abort() も撃ちます。 */
+function stopMic(force){
+  const rec = S.sr.rec;
+  if(rec){
+    try{ rec.stop(); }catch(e){}
+    if(force){ try{ rec.abort(); }catch(e){} }
+  }
+  resetMic();
+  micTag('待機中', '');
+}
+
 function buildRec(local){
   const rec = new SR();
   rec.lang           = 'ja-JP';
@@ -708,11 +732,32 @@ function buildRec(local){
   rec.maxAlternatives = 1;
   if(local && 'processLocally' in rec) rec.processLocally = true;
 
+  // ★ イベントを全部ログに出せるようにしておきます ★
+  //   「押しても反応がない」ときは、どこまで進んだかが分かれば原因が絞れます。
+  //   画面右下の「音声ログ」を入れると出ます。
+  for(const k of ['audiostart','soundstart','speechstart',
+                  'speechend','soundend','audioend','nomatch']){
+    rec.addEventListener(k, () => { if(S.sr.verbose) log('rx','[音声] ' + k); });
+  }
+
   rec.onstart = () => {
+    if(S.sr.verbose) log('rx','[音声] start');
     S.sr.listening = true;
     S.sr.final = '';
     $('btnMic').textContent = '● 聞いています（押すと停止）';
     micTag(local ? '聞いています（端末内）' : '聞いています（サーバー）', 'work');
+
+    // ★ 見張り番 ★
+    //   end も error も返ってこないまま固まることがあります（マイクの許可待ち、
+    //   言語パックの不足など）。そのままだとボタンが戻らなくなるので、
+    //   15秒で強制的に打ち切って、操作できる状態に戻します。
+    clearTimeout(S.sr.wd);
+    S.sr.wd = setTimeout(() => {
+      if(!S.sr.listening) return;
+      log('er','15秒たっても応答がないので、聞き取りを打ち切りました');
+      log('er','マイクの許可、ページが http(s) で開かれているか、言語パックを確認してください');
+      stopMic(true);
+    }, 15000);
   };
 
   rec.onresult = (ev) => {
@@ -744,8 +789,8 @@ function buildRec(local){
   };
 
   rec.onend = () => {
-    S.sr.listening = false;
-    $('btnMic').textContent = '🎤 声で言う';
+    if(S.sr.verbose) log('rx','[音声] end');
+    resetMic();
 
     // 言い終わっていれば、そのまま推論に流します。
     if(S.sr.final){
@@ -769,7 +814,15 @@ async function toggleMic(){
     micTag('非対応', 'ng');
     return;
   }
-  if(S.sr.listening){ try{ S.sr.rec.stop(); }catch(e){} return; }
+  if(S.sr.listening){
+    // 1回目は穏やかに stop()。画面はすぐ操作できる状態に戻します。
+    // そのうえで 0.8秒後に abort() も撃ちます。stop() が効かない実装でも、
+    // 認識エンジンを確実に手放すためです（すでに終わっていれば無害）。
+    const rec = S.sr.rec;
+    stopMic(false);
+    setTimeout(() => { if(rec){ try{ rec.abort(); }catch(e){} } }, 800);
+    return;
+  }
 
   // 初回だけ、端末内で認識できるかを確かめます。
   if(S.sr.local === null){
@@ -907,6 +960,8 @@ window.addEventListener('DOMContentLoaded', () => {
            v.localService ? 'ok' : '');
     say('右のほうを見ます');          // 選んだらすぐ聞こえるように
   };
+
+  $('chkVerbose').onchange = () => { S.sr.verbose = $('chkVerbose').checked; };
 
   $('btnTest').onclick = () => {
     const was = $('chkTts').checked;
