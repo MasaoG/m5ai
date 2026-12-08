@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI にきいてみる — プロンプトお試し</title>
+<style>
+  :root{
+    --bg:#f7f6f3; --card:#fff; --ink:#1a1d21; --ink2:#5b6167; --ink3:#8d949a;
+    --line:#dfe3e1; --grid:#eceeec; --ok:#0f766e; --warn:#b45309; --ng:#b91c1c;
+    --accent:#0b63a8;
+    --mono: ui-monospace,"SFMono-Regular","Menlo","Consolas","Liberation Mono",monospace;
+    --sans: system-ui,-apple-system,"Hiragino Sans","Yu Gothic UI","Meiryo",sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);
+    background-image:linear-gradient(var(--grid) 1px,transparent 1px),
+                     linear-gradient(90deg,var(--grid) 1px,transparent 1px);
+    background-size:22px 22px;
+    color:var(--ink);font-family:var(--sans);font-size:16px;line-height:1.7}
+
+  header{background:#1a1d21;color:#fff;padding:12px 20px}
+  header h1{margin:0;font-size:21px;letter-spacing:.01em}
+  header p{margin:3px 0 0;font-size:14px;color:#a8afb6}
+
+  main{max-width:1180px;margin:0 auto;padding:14px 18px 60px}
+
+  .note{background:#fdf0ee;border:1px solid #e8b6ae;color:#a02c1c;
+        border-radius:8px;padding:9px 15px;font-size:15px;margin:0 0 14px}
+
+  .bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+  button{font:inherit;font-size:15px;padding:8px 16px;border-radius:8px;
+         border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer}
+  button:hover:not(:disabled){border-color:var(--ink)}
+  button.main{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:700}
+  button:disabled{opacity:.35;cursor:not-allowed}
+  .tag{display:inline-block;padding:3px 11px;border-radius:999px;font-size:13px;
+       background:#eef0ef;border:1px solid var(--line);color:var(--ink2)}
+  .tag.ok{background:#e7f5ee;color:var(--ok);border-color:#b9e0cd}
+  .tag.ng{background:#fdeceb;color:var(--ng);border-color:#f2c2bd}
+  .tag.work{background:#fdf3e3;color:var(--warn);border-color:#ecd5a8}
+
+  .row{display:grid;gap:14px;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  @media (max-width:980px){ .row{grid-template-columns:1fr} }
+
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;
+        padding:13px 15px;margin-bottom:14px}
+  .card h2{margin:0 0 3px;font-size:16px}
+  .card .hint{margin:0 0 8px;font-size:13.5px;color:var(--ink3);line-height:1.6}
+  textarea,input[type=text]{width:100%;font-family:var(--mono);font-size:13.5px;
+    line-height:1.65;padding:9px 11px;border:1px solid var(--line);border-radius:7px;
+    background:#fcfcfb;color:var(--ink);resize:vertical}
+  textarea:focus,input:focus{outline:2px solid #bcd6ee;outline-offset:1px}
+
+  .ex{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:12px}
+  .ex button{font-size:13.5px;padding:5px 12px;border-radius:999px;background:#fcfcfb}
+
+  pre{margin:0;background:#1e2227;color:#e6e9ec;border-radius:8px;padding:12px 14px;
+      overflow-x:auto;font-family:var(--mono);font-size:13.5px;line-height:1.7;
+      white-space:pre-wrap;word-break:break-word;min-height:66px}
+  .err{color:#ff9d93}
+
+  .log{background:#fcfcfb;border:1px solid var(--line);border-radius:7px;
+       padding:8px 11px;font-family:var(--mono);font-size:12.5px;line-height:1.7;
+       max-height:150px;overflow:auto;color:var(--ink2)}
+  .log div{white-space:pre-wrap;word-break:break-word}
+  .log .er{color:var(--ng)} .log .ok{color:var(--ok)}
+
+  .todo{background:#f4f8fc;border:1px solid #c6dcee;border-radius:9px;
+        padding:12px 16px;font-size:14.5px;line-height:1.75}
+  .todo b{color:var(--accent)}
+  .todo ol{margin:7px 0 0;padding-left:21px} .todo li{margin:3px 0}
+
+  @media (prefers-color-scheme:dark){
+    :root{--bg:#14181b;--card:#1b2024;--ink:#e8eaec;--ink2:#9aa3ab;--ink3:#79838b;
+          --line:#2c3339;--grid:#1a1f22;--accent:#5aa9e6}
+    textarea,input[type=text],.log,.ex button,button{background:#171c20}
+    .todo{background:#17212a;border-color:#2b4257}
+    .note{background:#2a1a18;border-color:#5a2f27;color:#f0b5ab}
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>AI にきいてみる</h1>
+  <p>自分たちのシナリオを、そのまま Gemini Nano に投げてみるページ。ボードは要りません。</p>
+</header>
+
+<main>
+
+<div class="note">
+  <b>使いかた：</b> ① AI を準備 → ② 下の3つを自分のシナリオに書き換える → ③「AI にきく」
+</div>
+
+<div class="bar">
+  <button id="btnAI" class="main">AI を準備</button>
+  <span id="tagAI" class="tag">未準備</span>
+  <span id="tagLat" class="tag"></span>
+  <span style="flex:1"></span>
+  <button id="btnReset">書き直す前に戻す</button>
+</div>
+
+<div class="card">
+  <h2>まず、どれかを読み込んでみてください</h2>
+  <p class="hint">自分たちのシナリオに近いものを選んで、そこから書き換えるのがいちばん早いです。</p>
+  <div class="ex">
+    <button data-ex="env">温湿度のアドバイザー</button>
+    <button data-ex="watch">高齢者の見守り</button>
+    <button data-ex="plant">植物の水やり</button>
+    <button data-ex="work">作業現場の安全</button>
+    <button data-ex="blank">まっさら</button>
+  </div>
+</div>
+
+<div class="row">
+  <div>
+
+    <div class="card">
+      <h2>① この装置は何者か（システムプロンプト）</h2>
+      <p class="hint">役割と、答えに入れてほしい項目の意味を書きます。日本語で構いません。</p>
+      <textarea id="taSys" rows="11"></textarea>
+    </div>
+
+    <div class="card">
+      <h2>② 入ってくるデータ（センサーの値など）</h2>
+      <p class="hint">実際に装置が受け取る値を、そのまま書きます。<b>ここが毎回変わる部分</b>です。</p>
+      <textarea id="taIn" rows="5"></textarea>
+    </div>
+
+    <div class="card">
+      <h2>③ 出してほしい答えの形（出力スキーマ）</h2>
+      <p class="hint">JSON Schema。<b>形を決めるから、そのまま機械に渡せます</b>（HO-4 でやったあれです）。
+         空にすると制約なしで実行します。</p>
+      <textarea id="taSch" rows="13"></textarea>
+      <div id="schErr" style="color:var(--ng);font-size:13px;margin-top:5px"></div>
+    </div>
+
+  </div>
+  <div>
+
+    <div class="card">
+      <h2>AI の答え</h2>
+      <p class="hint">左を書き換えて、何度でも試してください。<b>うまくいかない例も収穫です。</b></p>
+      <div class="bar" style="margin-bottom:9px">
+        <button id="btnAsk" class="main" disabled>AI にきく</button>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:14px">
+          <input type="checkbox" id="chkNoSchema"> スキーマを外して試す
+        </label>
+      </div>
+      <pre id="out">（ここに出ます）</pre>
+    </div>
+
+    <div class="card">
+      <h2>ログ</h2>
+      <div id="log" class="log"></div>
+    </div>
+
+    <div class="card todo">
+      <b>試したら、この3つをコンセプトシートの裏に書いてください。</b>
+      <ol>
+        <li>AI に渡した入力（②に書いた値）</li>
+        <li>返ってきた答え</li>
+        <li><b>期待と違ったところ</b> ← ここがいちばん大事</li>
+      </ol>
+      <div style="margin-top:9px;font-size:13.5px;color:var(--ink2)">
+        AI が思ったとおりに答えないところが見つかったら、それは失敗ではありません。
+        <b>「作らなくていいもの」を決める材料</b>になります。
+      </div>
+    </div>
+
+  </div>
+</div>
+
+</main>
+
+<script>
+/* =======================================================================
+   AI にきいてみる — プロンプトお試しページ
+
+   ボードも Web Serial も使いません。Prompt API だけです。
+   AIブリッジページ（index.html）と同じ呼び出し方をしています。
+   ======================================================================= */
+
+const $ = (id) => document.getElementById(id);
+
+const S = { ai:null, aiReady:false, busy:false, schema:null };
+
+function log(kind, text){
+  const el = document.createElement('div');
+  el.className = kind;
+  el.textContent = text;
+  $('log').appendChild(el);
+  $('log').scrollTop = $('log').scrollHeight;
+}
+
+/* ===== 例 ============================================================== */
+const EX = {
+  env: {
+    sys: `あなたは部屋の環境を見ているアドバイザーです。
+温度と湿度から、いまの状態を判断してください。
+
+- status: 次のどれか
+    GOOD（快適） / DRY（乾燥） / HUMID（蒸れ） / HOT（暑い） / COLD（寒い）
+- level:  気にするべき度合いを 0（問題なし）〜100（すぐ対処）の整数で
+- msg:    その場にいる人への 20文字以内のひとこと
+- reason: そう判断した理由を 60文字以内で`,
+    input: `温度: 28.4 ℃
+湿度: 71.2 %`,
+    schema: `{
+  "type": "object",
+  "properties": {
+    "status": { "type": "string",
+                "enum": ["GOOD","DRY","HUMID","HOT","COLD"] },
+    "level":  { "type": "integer", "minimum": 0, "maximum": 100 },
+    "msg":    { "type": "string", "maxLength": 20 },
+    "reason": { "type": "string", "maxLength": 60 }
+  },
+  "required": ["status","level","msg"],
+  "additionalProperties": false
+}`
+  },
+  watch: {
+    sys: `あなたは一人暮らしの高齢者の部屋を見守る装置です。
+部屋の温度・湿度と、人が動いた最後の時刻から、様子を判断してください。
+カメラもマイクもありません。わかる範囲で判断してください。
+
+- status: 次のどれか
+    OK（ふだんどおり） / WATCH（少し気になる） / ALERT（すぐ確認してほしい）
+- level:  心配の度合いを 0〜100 の整数で
+- msg:    離れて暮らす家族に見せる 20文字以内の通知文
+- reason: そう判断した理由を 60文字以内で`,
+    input: `温度: 31.2 ℃
+湿度: 48.0 %
+最後に動きを検知してから: 240 分`,
+    schema: `{
+  "type": "object",
+  "properties": {
+    "status": { "type": "string", "enum": ["OK","WATCH","ALERT"] },
+    "level":  { "type": "integer", "minimum": 0, "maximum": 100 },
+    "msg":    { "type": "string", "maxLength": 20 },
+    "reason": { "type": "string", "maxLength": 60 }
+  },
+  "required": ["status","level","msg"],
+  "additionalProperties": false
+}`
+  },
+  plant: {
+    sys: `あなたは観葉植物の世話をする装置です。
+温度・湿度と、最後に水をやってからの日数で、水やりの必要度を判断してください。
+
+- need:   水やりの必要度を 0（不要）〜100（今すぐ）の整数で
+- status: 次のどれか
+    GOOD / DRY（乾きすぎ） / WET（やりすぎ） / HOT（葉焼けの心配）
+- msg:    植物の気持ちを代弁した 20文字以内のひとこと
+- reason: 理由を 60文字以内で`,
+    input: `温度: 26.0 ℃
+湿度: 32.5 %
+最後の水やりから: 6 日`,
+    schema: `{
+  "type": "object",
+  "properties": {
+    "need":   { "type": "integer", "minimum": 0, "maximum": 100 },
+    "status": { "type": "string", "enum": ["GOOD","DRY","WET","HOT"] },
+    "msg":    { "type": "string", "maxLength": 20 },
+    "reason": { "type": "string", "maxLength": 60 }
+  },
+  "required": ["need","status","msg"],
+  "additionalProperties": false
+}`
+  },
+  work: {
+    sys: `あなたは作業現場に置かれた安全管理の装置です。
+気温・湿度・連続作業時間から、熱中症の危険度を判断してください。
+作業者は手がふさがっていて、画面を見る余裕がありません。
+
+- risk:   危険度を 0（問題なし）〜100（直ちに中断）の整数で
+- action: 次のどれか
+    CONTINUE（続行可） / WATER（水分補給） / REST（休憩） / STOP（中断）
+- msg:    作業者にかける 20文字以内のひとこと
+- reason: 理由を 60文字以内で`,
+    input: `温度: 33.8 ℃
+湿度: 65.0 %
+連続作業時間: 95 分`,
+    schema: `{
+  "type": "object",
+  "properties": {
+    "risk":   { "type": "integer", "minimum": 0, "maximum": 100 },
+    "action": { "type": "string",
+                "enum": ["CONTINUE","WATER","REST","STOP"] },
+    "msg":    { "type": "string", "maxLength": 20 },
+    "reason": { "type": "string", "maxLength": 60 }
+  },
+  "required": ["risk","action","msg"],
+  "additionalProperties": false
+}`
+  },
+  blank: {
+    sys: `あなたは〇〇です。
+△△から、□□を判断してください。
+
+- status: 次のどれか（決め打ちの選択肢にすると、機械が使いやすくなります）
+- level:  0〜100 の整数で
+- msg:    人に見せる 20文字以内のひとこと`,
+    input: `（装置が受け取る値を、そのまま書いてください）`,
+    schema: `{
+  "type": "object",
+  "properties": {
+    "status": { "type": "string", "enum": ["A","B","C"] },
+    "level":  { "type": "integer", "minimum": 0, "maximum": 100 },
+    "msg":    { "type": "string", "maxLength": 20 }
+  },
+  "required": ["status","level","msg"],
+  "additionalProperties": false
+}`
+  }
+};
+
+function loadEx(key){
+  const e = EX[key];
+  if(!e) return;
+  $('taSys').value = e.sys;
+  $('taIn').value  = e.input;
+  $('taSch').value = e.schema;
+  readSchema();
+  log('ok', '例を読み込みました: ' + key);
+}
+
+/* ===== スキーマ ======================================================== */
+function readSchema(){
+  const t = $('taSch').value.trim();
+  if(!t){ S.schema = null; $('schErr').textContent = ''; return true; }
+  try{
+    S.schema = JSON.parse(t);
+    $('schErr').textContent = '';
+    return true;
+  }catch(e){
+    S.schema = null;
+    $('schErr').textContent = 'JSON として読めません: ' + e.message;
+    return false;
+  }
+}
+
+/* ===== AI の準備 ======================================================= */
+async function initAI(){
+  $('tagAI').textContent = '準備中';
+  $('tagAI').className = 'tag work';
+
+  // ★ つまずいたときに、理由を自分で言うようにしておきます ★
+  log('', 'このページの出どころ: ' + location.origin + '  （' + location.protocol + '）');
+  log('', 'セキュアコンテキスト: ' + (self.isSecureContext ? 'はい' : 'いいえ'));
+
+  if(location.protocol === 'file:'){
+    $('tagAI').textContent = 'file:// では使えません';
+    $('tagAI').className = 'tag ng';
+    log('er','★ file:// で開いています。Prompt API はここでは動きません ★');
+    log('er','serve.py を起動して http://localhost:8000/try.html で開き直してください');
+    log('er','（または GitHub Pages に置いて https:// で開いてください）');
+    return;
+  }
+
+  if(!('LanguageModel' in self)){
+    $('tagAI').textContent = '非対応';
+    $('tagAI').className = 'tag ng';
+    log('er','この端末では Prompt API が使えません（Chrome 148 以上の公式ビルドが必要）');
+    log('er','Chrome のバージョン: ' + navigator.userAgent.replace(/^.*Chrome\//, 'Chrome/').split(' ')[0]);
+    return;
+  }
+
+  try{
+    const a = await LanguageModel.availability();
+    log('', 'availability: ' + a);
+
+    if(a === 'unavailable'){
+      $('tagAI').textContent = '利用不可';
+      $('tagAI').className = 'tag ng';
+      log('er','availability() が unavailable を返しました。よくある原因は次の3つです:');
+      log('er','  1. http:// や file:// で開いている（https か localhost が必要）');
+      log('er','  2. 空き容量が 22GB を下回った（モデルが消されます）');
+      log('er','  3. Chrome が 148 未満、または公式ビルドでない');
+      log('er','setup.html が同じ端末で通っていたなら、1 を最初に疑ってください');
+      return;
+    }
+
+    if(S.ai){ try{ S.ai.destroy(); }catch(e){} S.ai = null; }
+
+    // ★ システムプロンプトは、ここで焼き付けます ★
+    //   書き換えたら「AI を準備」を押し直してください。
+    S.ai = await LanguageModel.create({
+      initialPrompts: [{ role:'system', content: $('taSys').value }],
+      temperature: 0.3,
+      topK: 5,
+      monitor(m){
+        m.addEventListener('downloadprogress', e => {
+          $('tagAI').textContent = Math.round(e.loaded * 100) + '%';
+        });
+      }
+    });
+
+    S.aiReady = true;
+    $('tagAI').textContent = '準備完了';
+    $('tagAI').className = 'tag ok';
+    $('btnAsk').disabled = false;
+    log('ok','AI の準備ができました。端末の中で動きます');
+  }catch(e){
+    $('tagAI').textContent = 'エラー';
+    $('tagAI').className = 'tag ng';
+    log('er','AI の準備に失敗: ' + e.message);
+  }
+}
+
+/* ===== きく ============================================================ */
+async function ask(){
+  if(!S.aiReady || S.busy) return;
+  if(!readSchema() && !$('chkNoSchema').checked) return;
+
+  const input = $('taIn').value.trim();
+  if(!input){ $('taIn').focus(); return; }
+
+  S.busy = true;
+  $('btnAsk').disabled = true;
+  $('tagLat').textContent = '考え中…';
+  $('tagLat').className = 'tag work';
+  $('out').textContent = '…';
+  $('out').className = '';
+
+  const t0 = performance.now();
+  let session = null;
+
+  try{
+    // 毎回 clone して使い捨てます。
+    // Gemini Nano は文脈が短く、同じセッションに投げ続けると溢れます。
+    session = await S.ai.clone();
+
+    const noSchema = $('chkNoSchema').checked || !S.schema;
+    const opts = noSchema ? {} : { responseConstraint: S.schema };
+
+    const raw = await session.prompt(input, opts);
+
+    const ms = Math.round(performance.now() - t0);
+    $('tagLat').textContent = ms + ' ms';
+    $('tagLat').className = 'tag';
+
+    if(noSchema){
+      $('out').textContent = raw;
+      log('er','スキーマなしで実行しました。前後に説明がつくのが分かります');
+      return;
+    }
+
+    try{
+      const r = JSON.parse(raw);
+      $('out').textContent = JSON.stringify(r, null, 2);
+      log('ok','答え: ' + JSON.stringify(r));
+    }catch(e){
+      $('out').textContent = raw;
+      $('out').className = 'err';
+      log('er','JSON として読めませんでした');
+    }
+  }catch(e){
+    $('out').textContent = '失敗: ' + e.message;
+    $('out').className = 'err';
+    $('tagLat').textContent = '失敗';
+    $('tagLat').className = 'tag ng';
+    log('er','推論に失敗: ' + e.message);
+  }finally{
+    if(session){ try{ session.destroy(); }catch(e){} }
+    S.busy = false;
+    $('btnAsk').disabled = !S.aiReady;
+  }
+}
+
+/* ===== 起動 ============================================================ */
+window.addEventListener('DOMContentLoaded', () => {
+  loadEx('env');
+
+  $('btnAI').onclick  = initAI;
+  $('btnAsk').onclick = ask;
+  $('btnReset').onclick = () => loadEx('env');
+
+  document.querySelectorAll('.ex button').forEach(b => {
+    b.onclick = () => {
+      loadEx(b.dataset.ex);
+      if(S.aiReady){
+        log('er','システムプロンプトが変わりました。「AI を準備」を押し直してください');
+        $('tagAI').textContent = '要・準備し直し';
+        $('tagAI').className = 'tag work';
+      }
+    };
+  });
+
+  $('taSch').addEventListener('input', readSchema);
+
+  $('taSys').addEventListener('input', () => {
+    if(S.aiReady){
+      $('tagAI').textContent = '要・準備し直し';
+      $('tagAI').className = 'tag work';
+    }
+  });
+
+  $('taIn').addEventListener('keydown', e => {
+    if(e.key === 'Enter' && (e.ctrlKey || e.metaKey)) ask();
+  });
+
+  log('', 'このページ: ' + location.href);
+  if(location.protocol === 'file:'){
+    log('er','★ file:// で開いています。このままでは AI が使えません ★');
+    log('er','serve.py を起動して http://localhost:8000/try.html で開いてください');
+  }
+  log('','まず「AI を準備」を押してください。');
+  log('','システムプロンプト（①）を書き換えたら、そのたびに押し直してください。');
+});
+</script>
+</body>
+</html>
